@@ -2,14 +2,14 @@
 
 A simple, dark, non-AI video editor for Android 10 (API 29) and newer. Kotlin, Jetpack Compose, Media3.
 
-**Status: version 0.1, not yet compiled for Android or run on a device.** See `docs/TEST_REPORT.md`.
+**Status: version 0.2, not yet compiled for Android or run on a device.** See `docs/TEST_REPORT.md`.
 
 ## Get the APK without installing anything (GitHub Actions)
 
 1. Create an empty repository on GitHub.
 2. From this folder:
    ```
-   git init && git add . && git commit -m "Simple Cut 0.1"
+   git init && git add . && git commit -m "Simple Cut 0.2"
    git branch -M main
    git remote add origin https://github.com/<you>/<repo>.git
    git push -u origin main
@@ -37,33 +37,39 @@ Release APK: set `KEYSTORE_FILE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWOR
 
 | Area | Features |
 |---|---|
-| Video | Import several, trim, split, delete, duplicate, reorder, merge in sequence, centre crop (zoom), fit or fill, rotate, flip, speed 0.25x to 4x, frame stepping (33 ms), undo/redo |
-| Transitions | Fade in and out through black or white, adjustable length (includes clip audio) |
-| Audio | One music track, one voice-over recording, clip and track volume up to 200%, mute, fade in/out, skip into track |
-| Colour | Brightness, contrast, saturation, warmth, six filter presets |
-| Text | Several layers, position, size, six colours, background, shadow, fade, start and end time |
-| Canvas | 9:16, 16:9, 1:1, 4:5 |
-| Export | MP4, 720p to 4K where the phone's encoder allows, 24/30/60 fps maximum, H.264 or H.265, bitrate, audio only (M4A), background, progress, cancel, saved to gallery |
-| Projects | Auto-save, rename, duplicate, delete, thumbnails, backup copy used if a save is damaged, relink a missing video |
+| Projects | Ratio chosen when the project is created (9:16, 16:9, 1:1, 4:5), auto-save, rename, duplicate, delete, thumbnails, backup copy, relink a missing video |
+| Video | Import several, trim, split, delete, duplicate, reorder, centre crop, fit or fill, rotate, flip, speed 0.25x to 4x, frame stepping, undo/redo |
+| Transitions | Dissolve, fade black, fade white, zoom, slide left, slide up, spin, whip pan, flash, glitch, blur, with adjustable length. Tap the button on a cut |
+| Fading | Picture fade in/out (black or white) and sound fade in/out, per clip |
+| Effects | Shake, zoom pulse, flash, glitch, RGB split, VHS, film grain, vignette, pixelate, mirror, with strength. One per clip |
+| Voice-over | Records from the playhead, up to 6 takes, each movable, with its own volume, envelope and fades |
+| Volume envelope | Draggable volume points (0 to 200%) on clips, music and voice takes |
+| Audio | One music track, mute |
+| Colour | Brightness, contrast, saturation, warmth, six filters |
+| Text | Several layers, position, size, colours, background, fade, start and end time |
+| Export | MP4, 720p to 4K where the phone allows, 24/30/60 fps maximum, H.264 or H.265, bitrate, audio only, background, progress, cancel, save to gallery |
 
 ## Not included (no buttons for these)
 
-- Video: reverse, freeze frame, speed ramping, drag-and-drop reordering, free-form crop
-- Transitions: cross dissolve, zoom, slide, swipe, push, wipe, spin, blur, glitch, flash, shake, whip pan, 3D
-- Audio: extract to a separate track, splitting, more than one music track, moving audio along the timeline, waveform, pitch, equalizer, noise reduction, ducking, keyframes
-- Visual effects: all of section D (glitch, VHS, blur, glow, grain, vignette and so on)
+- Video: reverse, freeze frame, speed ramping, drag-and-drop reordering, free-form crop, changing the ratio after creation
+- Transitions: swipe, push, wipe, shake, 3D rotation
+- Audio: extract to a separate track, splitting, more than one music track, waveform, pitch, equalizer, noise reduction, automatic ducking
+- Effects: more than one per clip, motion blur, glow, bloom, lens flare, light leaks, distortion, ripple, wave, neon
 - Colour: exposure, tint, highlights, shadows, whites, blacks, sharpness, HSL, curves, colour wheels, LUT import
-- Text: custom fonts, outline, typewriter and slide animation, subtitle file import, keyframes
+- Text: custom fonts, outline, typewriter and slide animation, subtitle import
 - Layers: video overlays, picture-in-picture, images, photos, stickers, GIFs, shapes, blend modes, opacity, chroma key, masks
-- Keyframes and animation curves
-- A settings screen, a custom media browser (the Android file picker is used), project export for backup
+- Picture keyframes and animation curves
+- A settings screen, a custom media browser, project export for backup
 
 ## Known limits
 
-- Preview loads one clip at a time, so there may be a short pause between clips.
+- Dissolve blends from a still of the previous clip's last frame, not from moving video.
+- Other transitions animate the end of one clip and then the start of the next; the two are never on screen together.
+- Beat-timed effects (zoom pulse, flash) use a fixed 120 BPM; they do not follow the music.
+- Transitions do not crossfade sound. Text is not affected by transitions or effects.
+- Preview loads one clip at a time, so there may be a short pause at a cut.
 - Preview cannot play volume above 100%; the export applies it.
 - Projects are stored as JSON files, not in a Room database.
-- Source audio with more than two channels is not supported.
-- HDR footage has not been considered.
+- Source audio with more than two channels is not supported. HDR footage has not been considered.
 
 FFmpeg is not used.

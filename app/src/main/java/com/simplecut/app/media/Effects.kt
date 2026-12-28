@@ -66,14 +66,6 @@ class ClipClock(private val speed: Float) {
     }
 }
 
-fun fadeEffect(clip: Clip): Effect {
-    val clock = ClipClock(clip.speed)
-    return object : RgbMatrix {
-        override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean) =
-            Render.fadeMatrix(Render.fadeAt(clip, clock.localMs(presentationTimeUs)))
-    }
-}
-
 /** Draws a text layer for a canvas of the given size. Preview and export show this same bitmap. */
 fun textBitmap(layer: TextLayer, width: Int, height: Int): Bitmap {
     val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -118,13 +110,8 @@ class TextOverlayEffect(
             .build()
 }
 
-/** Volume with fade in/out, applied to 16-bit PCM after any speed change. */
-class GainProcessor(
-    private val volume: Float,
-    private val lengthMs: Long,
-    private val fadeInMs: Long,
-    private val fadeOutMs: Long,
-) : BaseAudioProcessor() {
+/** Applies a volume curve to 16-bit PCM, after any speed change. [gainAt] takes milliseconds. */
+class GainProcessor(private val gainAt: (Long) -> Float) : BaseAudioProcessor() {
     private var frames = 0L
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -138,7 +125,7 @@ class GainProcessor(
         val out = replaceOutputBuffer(inputBuffer.remaining())
         while (inputBuffer.remaining() >= inputAudioFormat.bytesPerFrame) {
             val ms = frames * 1000 / inputAudioFormat.sampleRate
-            val g = Render.gain(volume, ms, lengthMs, fadeInMs, fadeOutMs)
+            val g = gainAt(ms)
             repeat(inputAudioFormat.channelCount) {
                 val v = (inputBuffer.short * g).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                 out.putShort(v.toShort())

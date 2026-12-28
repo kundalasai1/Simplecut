@@ -24,6 +24,8 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
+import com.simplecut.app.media.heldFrame
+import com.simplecut.core.Transition
 import com.simplecut.core.Project
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -123,14 +125,35 @@ class ExportService : Service() {
             .build()
         transformer = t
         status.value = ExportStatus.Running(0)
-        t.start(buildComposition(project, settings), out.absolutePath)
         progressJob = scope.launch {
+            try {
+                // Reading frames and writing silent files stays off the main thread; Transformer needs it.
+                val composition = withContext(Dispatchers.IO) {
+                    buildComposition(project, settings, dissolveFrames(project, settings), cacheDir)
+                }
+                t.start(composition, out.absolutePath)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                finish(ExportStatus.Failed(e.message ?: "Export could not start"))
+                return@launch
+            }
             val holder = ProgressHolder()
             while (isActive) {
                 if (t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) {
                     status.value = ExportStatus.Running(holder.progress)
                 }
                 delay(300)
+            }
+        }
+    }
+
+    private fun dissolveFrames(p: Project, s: ExportSettings) = buildMap {
+        if (s.audioOnly) return@buildMap
+        val (w, h) = p.aspect.size(s.shortSide)
+        for (i in 1 until p.clips.size) {
+            if (p.clips[i].transition == Transition.DISSOLVE) {
+                heldFrame(this@ExportService, p.clips[i - 1], w, h)?.let { put(p.clips[i].id, it) }
             }
         }
     }

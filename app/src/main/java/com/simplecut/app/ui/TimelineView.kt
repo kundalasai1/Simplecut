@@ -46,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.simplecut.app.media.PreviewController
 import com.simplecut.core.Project
+import com.simplecut.core.Timeline
+import com.simplecut.core.Transition
 import kotlin.math.roundToInt
 
 @Composable
@@ -84,7 +86,8 @@ fun TimelineView(project: Project, preview: PreviewController, vm: EditorViewMod
         val half = maxWidth / 2
         Row(Modifier.fillMaxSize().horizontalScroll(scroll).padding(horizontal = half)) {
             Column(Modifier.width(width(project.durationMs))) {
-                Row(Modifier.height(64.dp)) {
+                Box(Modifier.height(64.dp)) {
+                Row(Modifier.fillMaxSize()) {
                     project.clips.forEach { c ->
                         key(c.id) {
                             val selected = vm.selectedClip == c.id
@@ -92,7 +95,7 @@ fun TimelineView(project: Project, preview: PreviewController, vm: EditorViewMod
                                 Modifier.width(width(c.durationMs)).fillMaxHeight().padding(horizontal = 1.dp)
                                     .clip(RoundedCornerShape(8.dp)).background(Color(0xFF34344A))
                                     .border(if (selected) 3.dp else 0.dp, if (selected) Color.White else Color.Transparent, RoundedCornerShape(8.dp))
-                                    .clickable { vm.selectedClip = if (selected) null else c.id; vm.selectedText = null }
+                                    .clickable { vm.selectClip(if (selected) null else c.id) }
                             ) {
                                 rememberThumbnail(c.uri, c.trimStartMs)?.let {
                                     Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = 0.8f)
@@ -102,18 +105,36 @@ fun TimelineView(project: Project, preview: PreviewController, vm: EditorViewMod
                         }
                     }
                 }
+                // A button on every cut opens its transition.
+                project.clips.drop(1).forEach { c ->
+                    val set = c.transition != Transition.NONE
+                    Box(
+                        Modifier.align(Alignment.CenterStart)
+                            .offset(x = width(Timeline.startOf(project, c.id)) - 13.dp)
+                            .width(26.dp).height(26.dp).clip(RoundedCornerShape(6.dp))
+                            .background(if (set) MaterialTheme.colorScheme.primary else Color.White)
+                            .clickable { preview.pause(); vm.selectClip(c.id); vm.openPanel = "Transition" },
+                        Alignment.Center,
+                    ) { Text(if (set) "◆" else "+", color = if (set) Color.White else Color.Black) }
+                }
+                }
                 Box(Modifier.fillMaxWidth().height(34.dp).padding(top = 4.dp)) {
                     project.texts.forEach { t ->
                         Bar(t.text, width(t.startMs), width(t.endMs - t.startMs), Color(0xFF8B6CFF), vm.selectedText == t.id) {
-                            vm.selectedText = t.id; vm.selectedClip = null; preview.pause(); preview.seekTo(t.startMs)
+                            vm.selectText(t.id); preview.pause(); preview.seekTo(t.startMs)
                         }
                     }
                 }
-                listOf(project.music to Color(0xFF1F8A70), project.voice to Color(0xFFB5652B)).forEach { (track, color) ->
-                    Box(Modifier.fillMaxWidth().height(24.dp).padding(top = 3.dp)) {
-                        track?.let { Bar(it.name, 0.dp, width(it.playMs(project.durationMs)), color, false) {} }
+                listOf(listOfNotNull(project.music) to Color(0xFF1F8A70), project.voices to Color(0xFFB5652B))
+                    .forEach { (tracks, color) ->
+                        Box(Modifier.fillMaxWidth().height(24.dp).padding(top = 3.dp)) {
+                            tracks.forEach { t ->
+                                Bar(t.name, width(t.startMs), width(t.playMs(project.durationMs)), color, vm.selectedTrack == t.id) {
+                                    preview.pause(); vm.selectTrack(t.id)
+                                }
+                            }
+                        }
                     }
-                }
             }
         }
         Box(Modifier.align(Alignment.Center).width(2.dp).fillMaxHeight().background(MaterialTheme.colorScheme.primary))

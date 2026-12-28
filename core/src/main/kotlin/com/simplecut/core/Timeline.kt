@@ -29,8 +29,8 @@ object Timeline {
         val c = at.clip
         val cut = at.sourceMs
         if (cut - c.trimStartMs < MIN_CLIP_MS || c.trimEndMs - cut < MIN_CLIP_MS) return p
-        val first = c.copy(trimEndMs = cut, fadeOut = FadeStyle.NONE)
-        val second = c.copy(id = newId, trimStartMs = cut, fadeIn = FadeStyle.NONE)
+        val first = c.copy(trimEndMs = cut, fadeOut = FadeStyle.NONE, audioFadeOutMs = 0)
+        val second = c.copy(id = newId, trimStartMs = cut, fadeIn = FadeStyle.NONE, transition = Transition.NONE, audioFadeInMs = 0)
         return p.copy(clips = p.clips.toMutableList().apply { set(at.index, first); add(at.index + 1, second) })
     }
 
@@ -55,7 +55,7 @@ object Timeline {
     fun duplicate(p: Project, clipId: String, newId: String): Project {
         val i = p.clips.indexOfFirst { it.id == clipId }
         if (i < 0) return p
-        return p.copy(clips = p.clips.toMutableList().apply { add(i + 1, p.clips[i].copy(id = newId)) })
+        return p.copy(clips = p.clips.toMutableList().apply { add(i + 1, p.clips[i].copy(id = newId, transition = Transition.NONE)) })
     }
 
     /** Moves a clip [by] positions (negative = earlier). */

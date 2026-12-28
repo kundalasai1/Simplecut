@@ -5,6 +5,8 @@ core/   pure Kotlin, no Android
   Model.kt         Project, Clip, TextLayer, AudioTrack
   Timeline.kt      editing operations, undo/redo
   Render.kt        colour matrices, fade and volume envelopes, text visibility
+  Look.kt          transitions and effects as numbers for one instant
+  Silence.kt       silent WAV that delays a later voice take
   ProjectStore.kt  JSON codec, atomic save, backup
 app/
   data/    reading media, thumbnails
@@ -20,9 +22,9 @@ Preview and export read the same `Project` and use the same code for geometry, c
 | | Preview | Export |
 |---|---|---|
 | Clips | one ExoPlayer, one clip at a time | Transformer sequence |
-| Fades | Compose layer over the video | RGB matrix on frames |
+| Fades, transitions, effects | `SceneEffect` shader | the same `SceneEffect` shader |
 | Text | same bitmap drawn by Compose | same bitmap as a Media3 overlay |
-| Music, voice | two extra players | extra audio sequences, mixed |
+| Music, voice | one extra player per track | one audio sequence per track, mixed |
 
 Because of this, preview and export can differ slightly; compare them on a device.
 

@@ -25,6 +25,8 @@ import java.io.File
 import java.util.UUID
 
 class EditorViewModel(app: Application) : AndroidViewModel(app) {
+    private companion object { const val MAX_TAKES = 6 }
+
     private val store = projectStore(app)
     private val recorder = VoiceRecorder(app)
     private var history: History<Project>? = null
@@ -38,6 +40,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var selectedClip by mutableStateOf<String?>(null)
     var selectedText by mutableStateOf<String?>(null)
+    var selectedTrack by mutableStateOf<String?>(null) // "music" or a voice take id
+    var openPanel by mutableStateOf<String?>(null)
+    private var recordStartMs = 0L
     var missing by mutableStateOf<Set<String>>(emptySet())
         private set
     var message by mutableStateOf<String?>(null)
@@ -48,7 +53,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun open(id: String) {
         if (project?.id == id) return
-        project = null; history = null; selectedClip = null; selectedText = null; message = null
+        project = null; history = null; selectedClip = null; selectedText = null; selectedTrack = null; message = null
         viewModelScope.launch {
             val p = withContext(Dispatchers.IO) { store.load(id) }
             if (p == null) { message = "This project could not be opened"; return@launch }
@@ -110,7 +115,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val p = project ?: return
         viewModelScope.launch {
             missing = withContext(Dispatchers.IO) {
-                (p.clips.map { it.uri } + listOfNotNull(p.music?.uri, p.voice?.uri))
+                (p.clips.map { it.uri } + listOfNotNull(p.music?.uri) + p.voices.map { it.uri })
                     .distinct().filterNot { Media.canOpen(getApplication(), it) }.toSet()
             }
         }
@@ -141,7 +146,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun setMusic(uri: Uri) = viewModelScope.launch {
         val info = withContext(Dispatchers.IO) { Media.read(getApplication(), uri, needVideo = false) }
         if (info == null) { message = "That audio file cannot be used"; return@launch }
-        edit { it.copy(music = AudioTrack(info.uri, info.name, info.durationMs)) }
+        edit { it.copy(music = AudioTrack("music", info.uri, info.name, info.durationMs)) }
         checkMedia()
     }
 
@@ -152,6 +157,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         edit { it.copy(texts = it.texts + layer) }
         selectedText = layer.id
         selectedClip = null
+        selectedTrack = null
     }
 
     fun editText(key: String? = null, change: (TextLayer) -> TextLayer) {
@@ -159,11 +165,32 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         edit(key?.let { "$it:$id" }) { p -> p.copy(texts = p.texts.map { if (it.id == id) change(it) else it }) }
     }
 
-    fun startRecording(): Boolean {
+    fun selectClip(id: String?) { selectedClip = id; selectedText = null; selectedTrack = null; openPanel = null }
+    fun selectText(id: String?) { selectedText = id; selectedClip = null; selectedTrack = null; openPanel = null }
+    fun selectTrack(id: String?) { selectedTrack = id; selectedClip = null; selectedText = null; openPanel = null }
+
+    fun editTrack(id: String, key: String? = null, change: (AudioTrack) -> AudioTrack) =
+        edit(key?.let { "$it:$id" }) { p ->
+            if (id == "music") p.copy(music = p.music?.let(change))
+            else p.copy(voices = p.voices.map { if (it.id == id) change(it) else it })
+        }
+
+    fun removeTrack(id: String) {
+        edit { p ->
+            if (id == "music") p.copy(music = null) else p.copy(voices = p.voices.filterNot { it.id == id })
+        }
+        selectedTrack = null
+    }
+
+    fun startRecording(atMs: Long): Boolean {
         val p = project ?: return false
+        if (p.voices.size >= MAX_TAKES) {
+            message = "Delete a voice take first (limit $MAX_TAKES)"
+            return false
+        }
         val file = File(store.dir(p.id), "voice-${System.currentTimeMillis()}.m4a")
         return runCatching { recorder.start(file) }
-            .onSuccess { recording = true }
+            .onSuccess { recording = true; recordStartMs = atMs; selectTrack(null) }
             .onFailure { message = "Microphone is not available" }
             .isSuccess
     }
@@ -175,7 +202,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (file == null) { message = "Recording was too short"; return }
         val info = Media.read(getApplication(), Uri.fromFile(file), needVideo = false)
         if (info == null) message = "Recording could not be read"
-        else edit { it.copy(voice = AudioTrack(info.uri, "Voice-over", info.durationMs)) }
+        else edit { p ->
+            val take = AudioTrack(
+                UUID.randomUUID().toString(), info.uri, "Voice ${p.voices.size + 1}", info.durationMs,
+                startMs = recordStartMs,
+            )
+            p.copy(voices = p.voices + take)
+        }
     }
 
     override fun onCleared() {

@@ -3,6 +3,7 @@
 package com.simplecut.app.media
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -18,11 +19,34 @@ import com.simplecut.core.Render
 import com.simplecut.core.Timeline
 import kotlin.math.abs
 
+/**
+ * Clip time for the preview. The first frame drawn after a seek is taken to be at the seek target,
+ * which keeps effects in step however the player numbers its frames.
+ */
+private class PreviewClock(private val speed: Float) {
+    @Volatile private var baseMs = 0L
+    @Volatile private var firstUs = Long.MIN_VALUE
+
+    fun reset(sourceMs: Long) {
+        baseMs = sourceMs
+        firstUs = Long.MIN_VALUE
+    }
+
+    fun localMs(presentationTimeUs: Long): Long {
+        if (firstUs == Long.MIN_VALUE) firstUs = presentationTimeUs
+        return ((baseMs + (presentationTimeUs - firstUs) / 1000) / speed.toDouble()).toLong()
+    }
+}
+
 /** Plays the project one clip at a time, with music and voice-over on their own players. */
 class PreviewController(context: Context) {
     val player: ExoPlayer = ExoPlayer.Builder(context).build()
     private val music = ExoPlayer.Builder(context).build()
-    private val voice = ExoPlayer.Builder(context).build()
+    private val voices = mutableMapOf<String, Pair<String, ExoPlayer>>() // id -> (uri, player)
+    private val context = context.applicationContext
+    private var clock = PreviewClock(1f)
+    /** Held last frames for dissolves, keyed by the incoming clip's id. */
+    private var held: Map<String, Bitmap> = emptyMap()
 
     var positionMs by mutableLongStateOf(0L)
         private set
@@ -46,11 +70,18 @@ class PreviewController(context: Context) {
         })
     }
 
-    fun setProject(p: Project) {
+    fun setProject(p: Project, frames: Map<String, Bitmap>) {
         val old = project
         project = p
+        held = frames
         if (old?.music?.uri != p.music?.uri) load(music, p.music)
-        if (old?.voice?.uri != p.voice?.uri) load(voice, p.voice)
+        val wanted = p.voices.associateBy { it.id }
+        voices.keys.filter { voices[it]?.first != wanted[it]?.uri }.forEach { voices.remove(it)?.second?.release() }
+        p.voices.forEach { track ->
+            if (track.id !in voices) {
+                voices[track.id] = track.uri to ExoPlayer.Builder(context).build().also { load(it, track) }
+            }
+        }
         seekTo(positionMs.coerceAtMost(p.durationMs))
     }
 
@@ -73,11 +104,21 @@ class PreviewController(context: Context) {
         val c = at.clip
         val (w, h) = p.aspect.size(PREVIEW_SHORT_SIDE)
         // Only reload when something that changes the decoded picture has changed.
-        val key = listOf(c.id, c.uri, c.trimStartMs, c.trimEndMs, c.rotation, c.flip, c.zoom, c.fill, c.adjust, c.filter, w, h)
+        val next = p.clips.getOrNull(at.index + 1)
+        val key = listOf(
+            c.id, c.uri, c.trimStartMs, c.trimEndMs, c.speed, c.rotation, c.flip, c.zoom, c.fill, c.adjust, c.filter,
+            c.fadeIn, c.fadeOut, c.fadeMs, c.transition, c.transitionMs, c.fx, c.fxAmount,
+            next?.transition, next?.transitionMs, held[c.id]?.generationId, at.index == 0, w, h,
+        )
+        val sourceMs = (at.localMs * c.speed.toDouble()).toLong()
         if (key != loaded) {
             error = null
             player.stop()
-            player.setVideoEffects(pictureEffects(c, w, h))
+            val frameClock = PreviewClock(c.speed)
+            clock = frameClock
+            player.setVideoEffects(
+                pictureEffects(c, w, h) + SceneEffect(c, next, at.index == 0, held[c.id]) { frameClock.localMs(it) }
+            )
             player.setMediaItem(
                 MediaItem.Builder().setUri(Uri.parse(c.uri)).setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder()
@@ -89,7 +130,8 @@ class PreviewController(context: Context) {
         }
         loadedIndex = at.index
         player.setPlaybackSpeed(c.speed)
-        player.seekTo((at.localMs * c.speed.toDouble()).toLong())
+        clock.reset(sourceMs)
+        player.seekTo(sourceMs)
         player.playWhenReady = playing
         sync(force = true)
     }
@@ -103,7 +145,7 @@ class PreviewController(context: Context) {
 
     fun pause() {
         playing = false
-        player.pause(); music.pause(); voice.pause()
+        player.pause(); music.pause(); voices.values.forEach { it.second.pause() }
     }
 
     /** Called every few milliseconds while playing. */
@@ -129,31 +171,25 @@ class PreviewController(context: Context) {
     private fun sync(force: Boolean) {
         val p = project ?: return
         p.clips.getOrNull(loadedIndex)?.let { c ->
-            val local = positionMs - Timeline.startOf(p, c.id)
-            val d = minOf(c.fadeMs, c.durationMs / 2)
-            val g = Render.gain(
-                c.volume, local, c.durationMs,
-                if (c.fadeIn.name != "NONE") d else 0, if (c.fadeOut.name != "NONE") d else 0,
-            )
+            val g = Render.clipGain(c, positionMs - Timeline.startOf(p, c.id))
             player.volume = if (silent) 0f else g.coerceIn(0f, 1f) // boost above 100% is heard after export
         }
-        syncTrack(music, p.music, p.durationMs, force)
-        syncTrack(voice, p.voice, p.durationMs, force)
+        p.music?.let { syncTrack(music, it, p.durationMs, force) }
+        p.voices.forEach { t -> voices[t.id]?.let { syncTrack(it.second, t, p.durationMs, force) } }
     }
 
-    private fun syncTrack(target: ExoPlayer, track: AudioTrack?, projectMs: Long, force: Boolean) {
-        if (track == null) return
+    private fun syncTrack(target: ExoPlayer, track: AudioTrack, projectMs: Long, force: Boolean) {
         val length = track.playMs(projectMs)
-        if (positionMs >= length) { target.pause(); return }
-        val wanted = track.trimStartMs + positionMs
+        val local = positionMs - track.startMs
+        if (local < 0 || local >= length) { target.pause(); return }
+        val wanted = track.trimStartMs + local
         if (force || abs(target.currentPosition - wanted) > 250) target.seekTo(wanted)
-        target.volume = if (silent) 0f else
-            Render.gain(track.volume, positionMs, length, track.fadeInMs, track.fadeOutMs).coerceIn(0f, 1f)
+        target.volume = if (silent) 0f else Render.trackGain(track, local, length).coerceIn(0f, 1f)
         target.playWhenReady = playing
     }
 
     fun release() {
-        player.release(); music.release(); voice.release()
+        player.release(); music.release(); voices.values.forEach { it.second.release() }
     }
 
     companion object { const val PREVIEW_SHORT_SIDE = 720 }

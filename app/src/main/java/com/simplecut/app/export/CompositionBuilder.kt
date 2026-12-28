@@ -2,6 +2,7 @@
 
 package com.simplecut.app.export
 
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
@@ -16,15 +17,17 @@ import androidx.media3.transformer.Effects
 import com.google.common.collect.ImmutableList
 import com.simplecut.app.media.ClipClock
 import com.simplecut.app.media.GainProcessor
+import com.simplecut.app.media.SceneEffect
 import com.simplecut.app.media.TextOverlayEffect
 import com.simplecut.app.media.audioChain
-import com.simplecut.app.media.fadeEffect
 import com.simplecut.app.media.pictureEffects
 import com.simplecut.core.AudioTrack
 import com.simplecut.core.Clip
-import com.simplecut.core.FadeStyle
 import com.simplecut.core.Project
+import com.simplecut.core.Render
+import com.simplecut.core.Silence
 import com.simplecut.core.Timeline
+import java.io.File
 
 data class ExportSettings(
     val shortSide: Int = 1080,
@@ -34,12 +37,28 @@ data class ExportSettings(
     val audioOnly: Boolean = false,
 )
 
-/** Builds the Media3 composition from the same Project the preview plays. */
-fun buildComposition(p: Project, s: ExportSettings): Composition {
+/**
+ * Builds the Media3 composition from the same Project the preview plays. [held] has the frame for
+ * each dissolve, and [workDir] receives the silent files that delay later audio tracks.
+ */
+fun buildComposition(p: Project, s: ExportSettings, held: Map<String, Bitmap>, workDir: File): Composition {
     require(p.clips.isNotEmpty()) { "Add a video first" }
-    val sequences = mutableListOf(EditedMediaItemSequence(p.clips.map { videoItem(p, it, s) }))
-    listOfNotNull(p.music, p.voice).forEach { track ->
-        if (track.playMs(p.durationMs) > 0) sequences += EditedMediaItemSequence(listOf(audioItem(track, p.durationMs)))
+    val sequences = mutableListOf(
+        EditedMediaItemSequence(p.clips.indices.map { videoItem(p, it, s, held[p.clips[it].id]) })
+    )
+    (listOfNotNull(p.music) + p.voices).forEachIndexed { i, track ->
+        if (track.playMs(p.durationMs) > 0) {
+            val items = mutableListOf<EditedMediaItem>()
+            if (track.startMs > 0) {
+                val gap = File(workDir, "silence-$i.wav")
+                Silence.write(gap, track.startMs)
+                items += EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(gap)))
+                    .setEffects(Effects(audioChain(1f, GainProcessor { 1f }), emptyList()))
+                    .build()
+            }
+            items += audioItem(track, p.durationMs)
+            sequences += EditedMediaItemSequence(items)
+        }
     }
     return Composition.Builder(sequences).experimentalSetForceAudioTrack(true).build()
 }
@@ -49,17 +68,15 @@ private fun clipped(uri: String, startMs: Long, endMs: Long) =
         MediaItem.ClippingConfiguration.Builder().setStartPositionMs(startMs).setEndPositionMs(endMs).build()
     ).build()
 
-private fun videoItem(p: Project, c: Clip, s: ExportSettings): EditedMediaItem {
-    val d = minOf(c.fadeMs, c.durationMs / 2)
-    val gain = GainProcessor(
-        c.volume, c.durationMs,
-        if (c.fadeIn != FadeStyle.NONE) d else 0, if (c.fadeOut != FadeStyle.NONE) d else 0,
-    )
+private fun videoItem(p: Project, index: Int, s: ExportSettings, held: Bitmap?): EditedMediaItem {
+    val c = p.clips[index]
+    val gain = GainProcessor { Render.clipGain(c, it) }
     val video = mutableListOf<Effect>()
     if (!s.audioOnly) {
         val (w, h) = p.aspect.size(s.shortSide)
         video += pictureEffects(c, w, h)
-        if (c.fadeIn != FadeStyle.NONE || c.fadeOut != FadeStyle.NONE) video += fadeEffect(c)
+        val clock = ClipClock(c.speed)
+        video += SceneEffect(c, p.clips.getOrNull(index + 1), index == 0, held) { clock.localMs(it) }
         val start = Timeline.startOf(p, c.id)
         val overlays: List<TextureOverlay> = p.texts
             .filter { it.startMs < start + c.durationMs && it.endMs > start }
@@ -77,7 +94,7 @@ private fun videoItem(p: Project, c: Clip, s: ExportSettings): EditedMediaItem {
 
 private fun audioItem(t: AudioTrack, projectMs: Long): EditedMediaItem {
     val length = t.playMs(projectMs)
-    val gain = GainProcessor(t.volume, length, t.fadeInMs, t.fadeOutMs)
+    val gain = GainProcessor { Render.trackGain(t, it, length) }
     return EditedMediaItem.Builder(clipped(t.uri, t.trimStartMs, t.trimStartMs + length))
         .setRemoveVideo(true)
         .setEffects(Effects(audioChain(1f, gain), emptyList()))

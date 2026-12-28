@@ -7,9 +7,9 @@ import java.nio.file.StandardCopyOption
 object ProjectCodec {
     fun encode(p: Project): String = Json.write(
         mapOf(
-            "version" to 1, "id" to p.id, "name" to p.name, "updatedAt" to p.updatedAt, "aspect" to p.aspect.name,
+            "version" to 2, "id" to p.id, "name" to p.name, "updatedAt" to p.updatedAt, "aspect" to p.aspect.name,
             "clips" to p.clips.map(::clip), "texts" to p.texts.map(::text),
-            "music" to p.music?.let(::audio), "voice" to p.voice?.let(::audio),
+            "music" to p.music?.let(::audio), "voices" to p.voices.map(::audio),
         )
     )
 
@@ -20,6 +20,8 @@ object ProjectCodec {
         "brightness" to c.adjust.brightness, "contrast" to c.adjust.contrast,
         "saturation" to c.adjust.saturation, "temperature" to c.adjust.temperature,
         "filter" to c.filter.name, "fadeIn" to c.fadeIn.name, "fadeOut" to c.fadeOut.name, "fadeMs" to c.fadeMs,
+        "transition" to c.transition.name, "transitionMs" to c.transitionMs, "fx" to c.fx.name, "fxAmount" to c.fxAmount,
+        "audioFadeIn" to c.audioFadeInMs, "audioFadeOut" to c.audioFadeOutMs, "envelope" to c.envelope.map(::point),
     )
 
     private fun text(t: TextLayer) = mapOf(
@@ -27,9 +29,12 @@ object ProjectCodec {
         "size" to t.size, "color" to t.color, "background" to t.background, "fade" to t.fade,
     )
 
+    private fun point(p: Point) = mapOf("ms" to p.ms, "gain" to p.gain)
+
     private fun audio(a: AudioTrack) = mapOf(
-        "uri" to a.uri, "name" to a.name, "source" to a.sourceDurationMs, "start" to a.trimStartMs,
-        "volume" to a.volume, "fadeIn" to a.fadeInMs, "fadeOut" to a.fadeOutMs,
+        "id" to a.id, "uri" to a.uri, "name" to a.name, "source" to a.sourceDurationMs, "at" to a.startMs,
+        "start" to a.trimStartMs, "volume" to a.volume, "fadeIn" to a.fadeInMs, "fadeOut" to a.fadeOutMs,
+        "envelope" to a.envelope.map(::point),
     )
 
     private class Obj(val m: Map<*, *>) {
@@ -52,6 +57,8 @@ object ProjectCodec {
                     c.f("speed", 1f), c.f("volume", 1f), c.l("rotation").toInt(), c.b("flip"), c.f("zoom", 1f), c.b("fill"),
                     Adjust(c.f("brightness"), c.f("contrast"), c.f("saturation"), c.f("temperature")),
                     c.e("filter", Filter.NONE), c.e("fadeIn", FadeStyle.NONE), c.e("fadeOut", FadeStyle.NONE), c.l("fadeMs", 500),
+                    c.e("transition", Transition.NONE), c.l("transitionMs", 600), c.e("fx", Fx.NONE), c.f("fxAmount", .6f),
+                    c.l("audioFadeIn"), c.l("audioFadeOut"), points(c),
                 )
             },
             texts = o.list("texts").map { t ->
@@ -60,12 +67,17 @@ object ProjectCodec {
                     t.f("size", .05f), t.l("color", -1).toInt(), t.b("background"), t.b("fade"),
                 )
             },
-            music = o.obj("music")?.let(::audioFrom), voice = o.obj("voice")?.let(::audioFrom),
+            music = o.obj("music")?.let { audioFrom(it, "music") },
+            // Version 1 stored a single "voice".
+            voices = o.list("voices").map { audioFrom(it, "voice") } + listOfNotNull(o.obj("voice")?.let { audioFrom(it, "voice") }),
         )
     }
 
-    private fun audioFrom(a: Obj) = AudioTrack(
-        a.s("uri"), a.s("name"), a.l("source"), a.l("start"), a.f("volume", 1f), a.l("fadeIn"), a.l("fadeOut"),
+    private fun points(o: Obj) = o.list("envelope").map { Point(it.l("ms"), it.f("gain", 1f)) }
+
+    private fun audioFrom(a: Obj, fallbackId: String) = AudioTrack(
+        a.m["id"] as? String ?: fallbackId, a.s("uri"), a.s("name"), a.l("source"), a.l("at"), a.l("start"),
+        a.f("volume", 1f), a.l("fadeIn"), a.l("fadeOut"), points(a),
     )
 }
 
@@ -102,7 +114,7 @@ class ProjectStore(private val root: File) {
         val from = dir(id)
         val to = dir(newId)
         from.listFiles().orEmpty().filter { it.extension == "m4a" }.forEach { it.copyTo(File(to, it.name), true) }
-        val voice = src.voice?.let { it.copy(uri = it.uri.replace("/$id/", "/$newId/")) }
-        return src.copy(id = newId, name = "${src.name} copy", updatedAt = now, voice = voice).also(::save)
+        val voices = src.voices.map { it.copy(uri = it.uri.replace("/$id/", "/$newId/")) }
+        return src.copy(id = newId, name = "${src.name} copy", updatedAt = now, voices = voices).also(::save)
     }
 }

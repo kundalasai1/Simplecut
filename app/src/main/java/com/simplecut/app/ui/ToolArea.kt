@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -35,11 +36,11 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import com.simplecut.app.media.PreviewController
-import com.simplecut.core.Aspect
-import com.simplecut.core.AudioTrack
 import com.simplecut.core.Clip
 import com.simplecut.core.FadeStyle
 import com.simplecut.core.Filter
+import com.simplecut.core.Fx
+import com.simplecut.core.Transition
 import com.simplecut.core.Project
 import com.simplecut.core.TextLayer
 import com.simplecut.core.Timeline
@@ -57,30 +58,43 @@ fun ToolArea(
 ) {
     val clip = project.clips.firstOrNull { it.id == vm.selectedClip }
     val text = project.texts.firstOrNull { it.id == vm.selectedText }
-    var panel by remember(clip?.id, text?.id) { mutableStateOf<String?>(null) }
+    val track = (listOfNotNull(project.music) + project.voices).firstOrNull { it.id == vm.selectedTrack }
+    val panel = vm.openPanel
     val haptic = LocalHapticFeedback.current
 
-    fun toggle(name: String) { panel = if (panel == name) null else name }
+    fun toggle(name: String) { vm.openPanel = if (panel == name) null else name }
 
     Column(Modifier.fillMaxWidth()) {
-        Box(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+        if (vm.recording) {
+            Button(toggleRecording, Modifier.fillMaxWidth().padding(16.dp).heightIn(min = 56.dp)) { Text("■  Stop recording") }
+            return@Column
+        }
+        Box(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             Column {
                 when {
                     text != null -> TextPanel(text, project.durationMs, vm)
-                    clip != null -> ClipPanel(panel, clip, vm)
-                    panel == "Music" && project.music != null ->
-                        TrackPanel(project.music!!, vm, "music") { p, t -> p.copy(music = t) }
-                    panel == "Voice" && project.voice != null ->
-                        TrackPanel(project.voice!!, vm, "voice") { p, t -> p.copy(voice = t) }
-                    panel == "Canvas" -> Chips(Aspect.values().toList(), project.aspect, { it.label }) { a ->
-                        vm.edit { it.copy(aspect = a) }
+                    clip != null -> ClipPanel(panel, clip, project.clips.first().id == clip.id, vm)
+                    track != null -> {
+                        Text(track.name, color = MaterialTheme.colorScheme.outline, maxLines = 1)
+                        Control("Volume", track.volume, 0f..2f, vm) { v -> vm.editTrack(track.id, "v") { it.copy(volume = v) } }
+                        val length = track.playMs(project.durationMs)
+                        Text("Volume envelope")
+                        EnvelopeEditor(
+                            track.envelope, 0, maxOf(1, length),
+                            onChange = { points -> vm.editTrack(track.id, "env") { it.copy(envelope = points) } },
+                            onDone = vm::seal,
+                        )
+                        Control("Fade in (s)", track.fadeInMs / 1000f, 0f..5f, vm) { v -> vm.editTrack(track.id, "i") { it.copy(fadeInMs = (v * 1000).toLong()) } }
+                        Control("Fade out (s)", track.fadeOutMs / 1000f, 0f..5f, vm) { v -> vm.editTrack(track.id, "o") { it.copy(fadeOutMs = (v * 1000).toLong()) } }
+                        Control("Starts at (s)", track.startMs / 1000f, 0f..maxOf(0.1f, project.durationMs / 1000f), vm) { v -> vm.editTrack(track.id, "at") { it.copy(startMs = (v * 1000).toLong()) } }
+                        Control("Skip (s)", track.trimStartMs / 1000f, 0f..(track.sourceDurationMs / 1000f), vm) { v -> vm.editTrack(track.id, "s") { it.copy(trimStartMs = (v * 1000).toLong()) } }
                     }
                 }
             }
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(4.dp)) {
             if (clip != null) {
-                Tool("Done") { vm.selectedClip = null }
+                Tool("Done") { vm.selectClip(null) }
                 Tool("Trim") { toggle("Trim") }
                 Tool("Split") {
                     preview.pause()
@@ -89,34 +103,37 @@ fun ToolArea(
                     if (vm.project?.clips?.size != before) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     else vm.message = "Move the playhead inside a clip to split it"
                 }
-                Tool("Speed") { toggle("Speed") }
+                Tool("Transition") { toggle("Transition") }
+                Tool("Effects") { toggle("Effects") }
+                Tool("Fade") { toggle("Fade") }
                 Tool("Volume") { toggle("Volume") }
+                Tool("Speed") { toggle("Speed") }
+                Tool("Filters") { toggle("Filters") }
+                Tool("Adjust") { toggle("Adjust") }
                 Tool("Crop") { toggle("Crop") }
                 Tool("Rotate") { vm.editClip { it.copy(rotation = it.rotation + 90) } }
                 Tool("Flip") { vm.editClip { it.copy(flip = !it.flip) } }
-                Tool("Filters") { toggle("Filters") }
-                Tool("Adjust") { toggle("Adjust") }
-                Tool("Transition") { toggle("Transition") }
                 Tool("Copy") { vm.edit { Timeline.duplicate(it, clip.id, UUID.randomUUID().toString()) } }
                 Tool("Move left") { vm.edit { Timeline.move(it, clip.id, -1) } }
                 Tool("Move right") { vm.edit { Timeline.move(it, clip.id, 1) } }
-                Tool("Delete") { vm.edit { Timeline.delete(it, clip.id) }; vm.selectedClip = null }
+                Tool("Delete") { vm.edit { Timeline.delete(it, clip.id) }; vm.selectClip(null) }
             } else if (text != null) {
-                Tool("Done") { vm.selectedText = null }
+                Tool("Done") { vm.selectText(null) }
                 Tool("Delete") {
                     vm.edit { p -> p.copy(texts = p.texts.filterNot { it.id == text.id }) }
-                    vm.selectedText = null
+                    vm.selectText(null)
                 }
+            } else if (track != null) {
+                Tool("Done") { vm.selectTrack(null) }
+                Tool("Delete") { vm.removeTrack(track.id) }
             } else {
+                val current = Timeline.clipAt(project, preview.positionMs)?.clip?.id
                 Tool("Add video", onClick = addVideo)
-                Tool("Edit") {
-                    vm.selectedClip = Timeline.clipAt(project, preview.positionMs)?.clip?.id
-                }
-                Tool("Text", enabled = project.clips.isNotEmpty()) { preview.pause(); vm.addText(preview.positionMs) }
-                Tool("Music") { if (project.music == null) addMusic() else toggle("Music") }
-                Tool(if (vm.recording) "Stop" else "Record", enabled = project.clips.isNotEmpty(), onClick = toggleRecording)
-                if (project.voice != null) Tool("Voice") { toggle("Voice") }
-                Tool("Canvas") { toggle("Canvas") }
+                Tool("Edit") { vm.selectClip(current) }
+                Tool("Effects", enabled = current != null) { preview.pause(); vm.selectClip(current); vm.openPanel = "Effects" }
+                Tool("Text", enabled = current != null) { preview.pause(); vm.addText(preview.positionMs) }
+                Tool("Music") { if (project.music == null) addMusic() else { preview.pause(); vm.selectTrack("music") } }
+                Tool("Voice over", enabled = current != null, onClick = toggleRecording)
             }
         }
     }
@@ -143,7 +160,7 @@ private fun Control(label: String, value: Float, range: ClosedFloatingPointRange
 }
 
 @Composable
-private fun ClipPanel(panel: String?, clip: Clip, vm: EditorViewModel) {
+private fun ClipPanel(panel: String?, clip: Clip, isFirst: Boolean, vm: EditorViewModel) {
     when (panel) {
         "Trim" -> {
             // Applied when the finger lifts, so the preview is not reloaded on every movement.
@@ -163,8 +180,20 @@ private fun ClipPanel(panel: String?, clip: Clip, vm: EditorViewModel) {
         }
         "Volume" -> {
             Control("Volume", clip.volume, 0f..2f, vm) { v -> vm.editClip("volume") { it.copy(volume = v) } }
+            Text("Volume envelope")
+            EnvelopeEditor(
+                clip.envelope, clip.trimStartMs, clip.trimEndMs,
+                onChange = { points -> vm.editClip("env") { it.copy(envelope = points) } },
+                onDone = vm::seal,
+            )
             TextButton({ vm.editClip { it.copy(volume = if (it.volume > 0f) 0f else 1f) } }) {
                 Text(if (clip.volume > 0f) "Mute" else "Unmute")
+            }
+        }
+        "Effects" -> {
+            Chips(Fx.values().toList(), clip.fx, { it.label }) { f -> vm.editClip { it.copy(fx = f) } }
+            if (clip.fx != Fx.NONE && clip.fx != Fx.MIRROR) {
+                Control("Strength", clip.fxAmount, 0.1f..1f, vm) { v -> vm.editClip("fx") { it.copy(fxAmount = v) } }
             }
         }
         "Crop" -> {
@@ -182,12 +211,23 @@ private fun ClipPanel(panel: String?, clip: Clip, vm: EditorViewModel) {
             Control("Saturation", a.saturation, -1f..1f, vm) { v -> vm.editClip("s") { it.copy(adjust = it.adjust.copy(saturation = v)) } }
             Control("Warmth", a.temperature, -1f..1f, vm) { v -> vm.editClip("t") { it.copy(adjust = it.adjust.copy(temperature = v)) } }
         }
-        "Transition" -> {
-            Text("Fade in from")
+        "Fade" -> {
+            Text("Picture fades in from")
             Chips(FadeStyle.values().toList(), clip.fadeIn, { it.label }) { f -> vm.editClip { it.copy(fadeIn = f) } }
-            Text("Fade out to")
+            Text("Picture fades out to")
             Chips(FadeStyle.values().toList(), clip.fadeOut, { it.label }) { f -> vm.editClip { it.copy(fadeOut = f) } }
             Control("Seconds", clip.fadeMs / 1000f, 0.2f..2f, vm) { v -> vm.editClip("fade") { it.copy(fadeMs = (v * 1000).toLong()) } }
+            Control("Sound in (s)", clip.audioFadeInMs / 1000f, 0f..5f, vm) { v -> vm.editClip("ain") { it.copy(audioFadeInMs = (v * 1000).toLong()) } }
+            Control("Sound out (s)", clip.audioFadeOutMs / 1000f, 0f..5f, vm) { v -> vm.editClip("aout") { it.copy(audioFadeOutMs = (v * 1000).toLong()) } }
+        }
+        "Transition" -> if (isFirst) {
+            Text("A transition needs a clip before this one.")
+        } else {
+            Text("From the previous clip")
+            Chips(Transition.values().toList(), clip.transition, { it.label }) { t -> vm.editClip { it.copy(transition = t) } }
+            if (clip.transition != Transition.NONE) {
+                Control("Seconds", clip.transitionMs / 1000f, 0.2f..2f, vm) { v -> vm.editClip("tr") { it.copy(transitionMs = (v * 1000).toLong()) } }
+            }
         }
     }
 }
@@ -218,15 +258,4 @@ private fun TextPanel(t: TextLayer, durationMs: Long, vm: EditorViewModel) {
         Text("   Fade  ")
         Switch(t.fade, { f -> vm.editText { it.copy(fade = f) } })
     }
-}
-
-@Composable
-private fun TrackPanel(t: AudioTrack, vm: EditorViewModel, key: String, set: (Project, AudioTrack?) -> Project) {
-    fun change(k: String, next: AudioTrack) = vm.edit("$key-$k") { set(it, next) }
-    Text(t.name, color = MaterialTheme.colorScheme.outline, maxLines = 1)
-    Control("Volume", t.volume, 0f..2f, vm) { change("v", t.copy(volume = it)) }
-    Control("Skip (s)", t.trimStartMs / 1000f, 0f..(t.sourceDurationMs / 1000f), vm) { change("s", t.copy(trimStartMs = (it * 1000).toLong())) }
-    Control("Fade in (s)", t.fadeInMs / 1000f, 0f..5f, vm) { change("i", t.copy(fadeInMs = (it * 1000).toLong())) }
-    Control("Fade out (s)", t.fadeOutMs / 1000f, 0f..5f, vm) { change("o", t.copy(fadeOutMs = (it * 1000).toLong())) }
-    TextButton({ vm.edit { set(it, null) } }) { Text("Remove") }
 }

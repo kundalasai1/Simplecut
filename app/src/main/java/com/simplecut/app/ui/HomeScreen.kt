@@ -43,6 +43,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.simplecut.app.data.Media
 import com.simplecut.app.data.projectStore
+import com.simplecut.core.Aspect
 import com.simplecut.core.Project
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -63,8 +64,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     fun duplicate(p: Project) = io { store.duplicate(p.id, UUID.randomUUID().toString(), System.currentTimeMillis()) }
     fun rename(p: Project, name: String) = io { store.save(p.copy(name = name, updatedAt = System.currentTimeMillis())) }
 
-    fun create(onReady: (String) -> Unit) = viewModelScope.launch {
-        val p = Project(UUID.randomUUID().toString(), "Project ${projects.size + 1}", System.currentTimeMillis())
+    fun create(aspect: Aspect, onReady: (String) -> Unit) = viewModelScope.launch {
+        val p = Project(UUID.randomUUID().toString(), "Project ${projects.size + 1}", System.currentTimeMillis(), aspect)
         withContext(Dispatchers.IO) { store.save(p) }
         onReady(p.id)
     }
@@ -73,13 +74,14 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 @Composable
 fun HomeScreen(onOpen: (String) -> Unit, vm: HomeViewModel = viewModel()) {
     LaunchedEffect(Unit) { vm.refresh() }
+    var choosingRatio by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Project?>(null) }
     var deleting by remember { mutableStateOf<Project?>(null) }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Text("Simple Cut", fontSize = 30.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 20.dp))
         Button(
-            onClick = { vm.create(onOpen) }, shape = RoundedCornerShape(16.dp),
+            onClick = { choosingRatio = true }, shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth().height(72.dp),
         ) { Text("+  New Project", fontSize = 20.sp) }
         Text("Recent projects", modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
@@ -89,6 +91,10 @@ fun HomeScreen(onOpen: (String) -> Unit, vm: HomeViewModel = viewModel()) {
                 ProjectRow(p, { onOpen(p.id) }, { renaming = p }, { vm.duplicate(p) }, { deleting = p })
             }
         }
+    }
+
+    if (choosingRatio) {
+        RatioDialog(onPick = { choosingRatio = false; vm.create(it, onOpen) }, onDismiss = { choosingRatio = false })
     }
 
     renaming?.let { p ->
@@ -112,6 +118,45 @@ fun HomeScreen(onOpen: (String) -> Unit, vm: HomeViewModel = viewModel()) {
             dismissButton = { TextButton({ deleting = null }) { Text("Cancel") } },
         )
     }
+}
+
+/** Asked once, when a project is created. Each box is drawn in the shape it stands for. */
+@Composable
+private fun RatioDialog(onPick: (Aspect) -> Unit, onDismiss: () -> Unit) {
+    val uses = mapOf(
+        Aspect.PORTRAIT to "Reels, Shorts", Aspect.LANDSCAPE to "YouTube",
+        Aspect.SQUARE to "Square post", Aspect.SOCIAL to "Feed post",
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Choose a ratio") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Aspect.values().forEach { a ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable { onPick(a) }.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(48.dp), Alignment.Center) {
+                            val longest = maxOf(a.w, a.h).toFloat()
+                            Box(
+                                Modifier.size((44 * a.w / longest).dp, (44 * a.h / longest).dp)
+                                    .clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.primary)
+                            )
+                        }
+                        Column(Modifier.padding(start = 12.dp)) {
+                            Text(a.label, fontWeight = FontWeight.SemiBold)
+                            Text(uses.getValue(a), fontSize = 13.sp, color = MaterialTheme.colorScheme.outline)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable

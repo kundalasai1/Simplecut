@@ -72,12 +72,6 @@ object Render {
         return Fade(0f, FadeStyle.NONE)
     }
 
-    fun fadeMatrix(f: Fade): FloatArray {
-        val keep = 1f - f.amount
-        val add = if (f.style == FadeStyle.WHITE) f.amount else 0f
-        return toGl(floatArrayOf(keep, 0f, 0f, 0f, keep, 0f, 0f, 0f, keep), floatArrayOf(add, add, add))
-    }
-
     /** Linear fade-in / fade-out volume envelope. */
     fun gain(volume: Float, timeMs: Long, lengthMs: Long, fadeInMs: Long, fadeOutMs: Long): Float {
         var g = volume
@@ -92,4 +86,24 @@ object Render {
         val d = minOf(300L, (t.endMs - t.startMs) / 2).coerceAtLeast(1)
         return (minOf(timeMs - t.startMs, t.endMs - timeMs).toFloat() / d).coerceIn(0f, 1f)
     }
+
+    /** Volume at [ms], joined by straight lines and held flat beyond the first and last points. */
+    fun envelopeAt(points: List<Point>, ms: Long): Float {
+        if (points.isEmpty()) return 1f
+        val sorted = points.sortedBy { it.ms }
+        if (ms <= sorted.first().ms) return sorted.first().gain
+        for (i in 1 until sorted.size) {
+            val a = sorted[i - 1]
+            val b = sorted[i]
+            if (ms <= b.ms) return a.gain + (b.gain - a.gain) * (ms - a.ms) / maxOf(1L, b.ms - a.ms).toFloat()
+        }
+        return sorted.last().gain
+    }
+
+    fun clipGain(c: Clip, localMs: Long): Float =
+        gain(c.volume, localMs, c.durationMs, c.audioFadeInMs, c.audioFadeOutMs) *
+            envelopeAt(c.envelope, c.trimStartMs + (localMs * c.speed.toDouble()).toLong())
+
+    fun trackGain(t: AudioTrack, localMs: Long, lengthMs: Long): Float =
+        gain(t.volume, localMs, lengthMs, t.fadeInMs, t.fadeOutMs) * envelopeAt(t.envelope, localMs)
 }

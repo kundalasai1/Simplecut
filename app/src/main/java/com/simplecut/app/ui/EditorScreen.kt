@@ -32,6 +32,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,11 +53,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.ui.PlayerView
 import com.simplecut.app.R
 import com.simplecut.app.media.PreviewController
+import com.simplecut.app.media.heldFrame
 import com.simplecut.app.media.textBitmap
-import com.simplecut.core.FadeStyle
 import com.simplecut.core.Project
 import com.simplecut.core.Render
-import com.simplecut.core.Timeline
+import com.simplecut.core.Transition
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -82,10 +85,22 @@ fun EditorScreen(id: String, onBack: () -> Unit, vm: EditorViewModel = viewModel
         return
     }
 
-    LaunchedEffect(project) { preview.setProject(project) }
+    // Dissolves need the previous clip's last frame, read in the background.
+    val dissolves = (1 until project.clips.size)
+        .filter { project.clips[it].transition == Transition.DISSOLVE }
+        .map { project.clips[it].id to project.clips[it - 1] }
+    val held by produceState(emptyMap<String, android.graphics.Bitmap>(), dissolves, project.aspect) {
+        val (w, h) = project.aspect.size(PreviewController.PREVIEW_SHORT_SIDE)
+        value = withContext(Dispatchers.IO) {
+            buildMap { dissolves.forEach { (id, prev) -> heldFrame(context, prev, w, h)?.let { put(id, it) } } }
+        }
+    }
+    LaunchedEffect(project, held) { preview.setProject(project, held) }
     LaunchedEffect(preview.playing) {
         preview.silent = vm.recording
         while (preview.playing) { preview.tick(); delay(33) }
+        // Recording ends with the video.
+        if (vm.recording) { preview.silent = false; vm.stopRecording() }
     }
 
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
@@ -100,8 +115,9 @@ fun EditorScreen(id: String, onBack: () -> Unit, vm: EditorViewModel = viewModel
     }
     fun record() {
         preview.pause()
-        if (vm.startRecording()) {
-            preview.seekTo(0); preview.silent = true; preview.play()
+        val from = if (preview.positionMs >= project.durationMs - 200) 0L else preview.positionMs
+        if (vm.startRecording(from)) {
+            preview.seekTo(from); preview.silent = true; preview.play()
         }
     }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -162,7 +178,7 @@ fun EditorScreen(id: String, onBack: () -> Unit, vm: EditorViewModel = viewModel
             addMusic = { preview.pause(); audioPicker.launch(arrayOf("audio/*")) },
             toggleRecording = {
                 when {
-                    vm.recording -> { preview.pause(); preview.silent = false; vm.stopRecording() }
+                    vm.recording -> { preview.silent = false; vm.stopRecording(); preview.pause() }
                     ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
                         PackageManager.PERMISSION_GRANTED -> record()
                     else -> micPermission.launch(Manifest.permission.RECORD_AUDIO)
@@ -189,13 +205,6 @@ private fun Preview(project: Project, preview: PreviewController) {
             modifier = Modifier.fillMaxSize(),
         )
         val t = preview.positionMs
-        Timeline.clipAt(project, t)?.let { at ->
-            val fade = Render.fadeAt(at.clip, at.localMs)
-            if (fade.style != FadeStyle.NONE) {
-                val color = if (fade.style == FadeStyle.WHITE) Color.White else Color.Black
-                Box(Modifier.fillMaxSize().background(color.copy(alpha = fade.amount)))
-            }
-        }
         val density = LocalDensity.current
         project.texts.forEach { layer ->
             val alpha = Render.textAlpha(layer, t)

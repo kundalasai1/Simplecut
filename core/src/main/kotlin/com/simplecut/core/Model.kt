@@ -9,7 +9,7 @@ data class Project(
     val clips: List<Clip> = emptyList(),
     val texts: List<TextLayer> = emptyList(),
     val music: AudioTrack? = null,
-    val voice: AudioTrack? = null,
+    val voices: List<AudioTrack> = emptyList(),
 ) {
     val durationMs: Long get() = clips.sumOf { it.durationMs }
 }
@@ -30,6 +30,21 @@ enum class FadeStyle(val label: String) { NONE("None"), BLACK("Black"), WHITE("W
 enum class Filter(val label: String) {
     NONE("Original"), MONO("Mono"), WARM("Warm"), COOL("Cool"), VIVID("Vivid"), FADED("Faded"), CINEMA("Cinema")
 }
+
+/** Animation used where this clip follows the previous one. */
+enum class Transition(val label: String) {
+    NONE("None"), DISSOLVE("Dissolve"), FADE_BLACK("Fade black"), FADE_WHITE("Fade white"), ZOOM("Zoom"),
+    SLIDE_LEFT("Slide left"), SLIDE_UP("Slide up"), SPIN("Spin"), WHIP("Whip pan"), FLASH("Flash"),
+    GLITCH("Glitch"), BLUR("Blur")
+}
+
+enum class Fx(val label: String) {
+    NONE("None"), SHAKE("Shake"), PULSE("Zoom pulse"), FLASH("Flash"), GLITCH("Glitch"), RGB("RGB split"),
+    VHS("VHS"), GRAIN("Film grain"), VIGNETTE("Vignette"), PIXELATE("Pixelate"), MIRROR("Mirror")
+}
+
+/** A volume envelope point. [gain] is 0..2, 1 = unchanged. */
+data class Point(val ms: Long, val gain: Float)
 
 data class Adjust(
     val brightness: Float = 0f, // all values are -1..1, 0 = unchanged
@@ -56,6 +71,14 @@ data class Clip(
     val fadeIn: FadeStyle = FadeStyle.NONE,
     val fadeOut: FadeStyle = FadeStyle.NONE,
     val fadeMs: Long = 500,
+    val transition: Transition = Transition.NONE,
+    val transitionMs: Long = 600,
+    val fx: Fx = Fx.NONE,
+    val fxAmount: Float = 0.6f,
+    val audioFadeInMs: Long = 0,
+    val audioFadeOutMs: Long = 0,
+    /** Times are in the source file, so trimming and splitting keep the points on the same sound. */
+    val envelope: List<Point> = emptyList(),
 ) {
     /** Length on the timeline, after speed is applied. */
     val durationMs: Long get() = ((trimEndMs - trimStartMs) / speed.toDouble()).toLong()
@@ -74,15 +97,20 @@ data class TextLayer(
     val fade: Boolean = true,
 )
 
-/** Music or voice-over. Starts at timeline position 0. */
+/** Music or a voice-over take. */
 data class AudioTrack(
+    val id: String,
     val uri: String,
     val name: String,
     val sourceDurationMs: Long,
+    val startMs: Long = 0, // position on the timeline
     val trimStartMs: Long = 0,
     val volume: Float = 1f,
     val fadeInMs: Long = 0,
     val fadeOutMs: Long = 0,
+    /** Times are measured from the start of the track. */
+    val envelope: List<Point> = emptyList(),
 ) {
-    fun playMs(projectMs: Long): Long = (sourceDurationMs - trimStartMs).coerceIn(0, maxOf(0, projectMs))
+    fun playMs(projectMs: Long): Long =
+        (sourceDurationMs - trimStartMs).coerceIn(0, maxOf(0, projectMs - startMs))
 }
